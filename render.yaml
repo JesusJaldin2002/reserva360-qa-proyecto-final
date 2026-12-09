@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: reserva360-qa-proyecto-final
+    runtime: node
+    plan: free
+    buildCommand: npm ci --omit=dev
+    startCommand: npm start
+    healthCheckPath: /api/health
+    autoDeploy: false
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ENABLE_TEST_RESET
+        value: "false"

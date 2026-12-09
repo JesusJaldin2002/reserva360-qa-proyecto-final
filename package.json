@@ -1,0 +1,19 @@
+{
+  "name": "reserva360-qa-proyecto-final",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Reserva360 - Proyecto Final de QA Automation y Estrategias de Testing Modernas (UAGRM MDEIS)",
+  "main": "src/dev.js",
+  "scripts": {
+    "start": "node src/dev.js",
+    "start:gateway": "node src/gateway.js",
+    "start:inventory": "node src/inventory.js",
+    "start:booking": "node src/booking.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
