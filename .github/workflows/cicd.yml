@@ -1,0 +1,225 @@
+name: Reserva360 QA CI-CD
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main, "qa-gate-verify/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-validate:
+    name: Build & Syntax Validation
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Validate JS syntax
+        run: npm run validate:syntax
+
+      - name: Type-check Playwright TypeScript suite
+        run: npx tsc --noEmit
+
+  integration-tests:
+    name: Integration Tests
+    needs: build-and-validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run integration tests
+        run: npm run test:integration
+
+  contract-tests:
+    name: Contract Tests (Pact + Schema)
+    needs: build-and-validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run consumer, provider, schema and breaking-change contract tests
+        run: npm run test:contract
+
+      - name: Upload Pact contract artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pact-contracts
+          path: tests/contract/pacts/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  resilience-tests:
+    name: Resilience Tests
+    needs: build-and-validate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run resilience tests
+        run: npm run test:resilience
+
+  ui-tests:
+    name: UI E2E Tests (Playwright)
+    needs: [integration-tests, contract-tests, resilience-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Chromium browser
+        run: npx playwright install --with-deps chromium
+
+      - name: Run Playwright UI tests
+        run: npm run test:ui
+
+      - name: Upload Playwright report and traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  performance-smoke:
+    name: Performance Smoke Quality Gate (k6)
+    needs: [ui-tests]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Setup Grafana k6
+        uses: grafana/setup-k6-action@v1
+
+      - name: Start Reserva360 and run k6 smoke suite
+        run: |
+          npm start > server-smoke.log 2>&1 &
+          APP_PID=$!
+          trap "kill $APP_PID 2>/dev/null || true" EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/health >/dev/null; then
+              echo "Reserva360 ready"
+              break
+            fi
+            sleep 1
+          done
+
+          curl -fsS http://127.0.0.1:3000/api/health
+          k6 run performance/smoke.js --summary-export=k6-smoke-summary.json
+          echo "--- Server /api/metrics after smoke ---"
+          curl -fsS http://127.0.0.1:3000/api/metrics
+
+      - name: Upload k6 smoke summary and server logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: k6-smoke-evidence
+          path: |
+            k6-smoke-summary.json
+            server-smoke.log
+          if-no-files-found: ignore
+          retention-days: 7
+
+  deploy:
+    name: Deploy to Render & Post-Deploy Smoke
+    needs: [build-and-validate, integration-tests, contract-tests, resilience-tests, ui-tests, performance-smoke]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger Render Deploy Hook
+        env:
+          RENDER_DEPLOY_HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          if [ -z "$RENDER_DEPLOY_HOOK" ]; then
+            echo "Falta configurar el secreto RENDER_DEPLOY_HOOK"
+            exit 1
+          fi
+          curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK"
+          echo "Deploy Hook aceptado por Render."
+
+      - name: Verify Render health endpoint (Post-Deploy Smoke)
+        if: vars.RENDER_APP_URL != ''
+        env:
+          RENDER_APP_URL: ${{ vars.RENDER_APP_URL }}
+        run: |
+          echo "Esperando estabilización del servicio en $RENDER_APP_URL ..."
+          sleep 30
+          for i in $(seq 1 24); do
+            if curl -fsS "$RENDER_APP_URL/api/health" | grep -q '"UP"'; then
+              echo "Post-deploy health check OK:"
+              curl -fsS "$RENDER_APP_URL/api/health"
+              echo ""
+              curl -fsS "$RENDER_APP_URL/api/inventory/rooms"
+              echo ""
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "El servicio no respondió UP tras el tiempo de espera"
+          exit 1

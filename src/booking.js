@@ -1,6 +1,35 @@
 const express = require("express");
 const { isTestResetEnabled, createObservability } = require("./observability");
 
+function buildFetchOptions(method, requestId, timeoutMs) {
+  const opts = {
+    method,
+    headers: { "x-request-id": requestId || "internal-client" }
+  };
+  if (timeoutMs > 0) {
+    opts.signal = AbortSignal.timeout(timeoutMs);
+  }
+  return opts;
+}
+
+async function checkRoomAvailability(inventoryUrl, roomId, requestId, timeoutMs = 0) {
+  const response = await fetch(
+    `${inventoryUrl}/rooms/${encodeURIComponent(roomId)}/availability`,
+    buildFetchOptions("GET", requestId, timeoutMs)
+  );
+  const body = await response.json();
+  return { ok: response.ok, status: response.status, body };
+}
+
+async function reserveInventoryRoom(inventoryUrl, roomId, requestId, timeoutMs = 0) {
+  const response = await fetch(
+    `${inventoryUrl}/rooms/${encodeURIComponent(roomId)}/reserve`,
+    buildFetchOptions("POST", requestId, timeoutMs)
+  );
+  const body = await response.json();
+  return { ok: response.ok, status: response.status, body };
+}
+
 function createApp(options = {}) {
   const app = express();
   const obs = createObservability("booking-api");
@@ -39,39 +68,20 @@ function createApp(options = {}) {
       });
     }
 
-    const fetchOptions = (method = "GET") => {
-      const opts = {
-        method,
-        headers: { "x-request-id": req.requestId }
-      };
-      if (timeoutMs > 0) {
-        opts.signal = AbortSignal.timeout(timeoutMs);
-      }
-      return opts;
-    };
-
     try {
-      const availabilityResponse = await fetch(
-        `${inventoryUrl}/rooms/${encodeURIComponent(roomId)}/availability`,
-        fetchOptions("GET")
-      );
-      const availability = await availabilityResponse.json();
-      if (!availabilityResponse.ok) {
-        return res.status(availabilityResponse.status).json(availability);
+      const availability = await checkRoomAvailability(inventoryUrl, roomId, req.requestId, timeoutMs);
+      if (!availability.ok) {
+        return res.status(availability.status).json(availability.body);
       }
-      if (!availability.available) {
+      if (!availability.body.available) {
         return res.status(409).json({
           error: { code: "ROOM_UNAVAILABLE", message: "La habitación no está disponible" }
         });
       }
 
-      const reserveResponse = await fetch(
-        `${inventoryUrl}/rooms/${encodeURIComponent(roomId)}/reserve`,
-        fetchOptions("POST")
-      );
-      const reserveResult = await reserveResponse.json();
-      if (!reserveResponse.ok) {
-        return res.status(reserveResponse.status).json(reserveResult);
+      const reservation = await reserveInventoryRoom(inventoryUrl, roomId, req.requestId, timeoutMs);
+      if (!reservation.ok) {
+        return res.status(reservation.status).json(reservation.body);
       }
 
       const booking = {
@@ -118,4 +128,4 @@ if (require.main === module) {
   app.listen(port, () => console.log(`Booking API listening on ${port}; inventory=${inventoryUrl}`));
 }
 
-module.exports = { createApp };
+module.exports = { createApp, checkRoomAvailability, reserveInventoryRoom };

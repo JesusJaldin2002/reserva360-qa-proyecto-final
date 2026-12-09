@@ -8,12 +8,33 @@
     "start": "node src/dev.js",
     "start:gateway": "node src/gateway.js",
     "start:inventory": "node src/inventory.js",
-    "start:booking": "node src/booking.js"
+    "start:booking": "node src/booking.js",
+    "validate:syntax": "node --check src/dev.js && node --check src/gateway.js && node --check src/inventory.js && node --check src/booking.js && node --check src/observability.js",
+    "test:integration": "node --test tests/integration/*.test.js",
+    "test:contract:consumer": "node --test tests/contract/consumer/*.test.js",
+    "test:contract:provider": "node --test tests/contract/provider/*.test.js",
+    "test:contract:schema": "node --test tests/contract/schema-contract.test.js",
+    "test:contract:breaking": "node --test tests/contract/breaking-change.test.js",
+    "test:contract": "npm run test:contract:consumer && npm run test:contract:provider && npm run test:contract:schema && npm run test:contract:breaking",
+    "test:ui": "playwright test",
+    "test:resilience": "node --test tests/resilience/*.test.js",
+    "test": "npm run test:integration && npm run test:contract && npm run test:ui && npm run test:resilience",
+    "perf:smoke": "k6 run performance/smoke.js",
+    "perf:load": "k6 run performance/load.js",
+    "perf:stress": "k6 run performance/stress.js",
+    "perf:spike": "k6 run performance/spike.js",
+    "perf:soak": "k6 run performance/soak.js"
   },
   "engines": {
     "node": ">=20"
   },
   "dependencies": {
     "express": "^4.21.2"
+  },
+  "devDependencies": {
+    "@pact-foundation/pact": "^16.0.0",
+    "@playwright/test": "^1.56.0",
+    "@types/node": "^22.0.0",
+    "typescript": "^5.8.0"
   }
 }
